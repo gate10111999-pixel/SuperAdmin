@@ -1,6 +1,7 @@
 import { useState, useRef, useEffect } from "react";
 import {
   Building2,
+  EllipsisVertical,
   ShieldCheck,
   Clock3,
   PauseCircle,
@@ -21,8 +22,9 @@ import "./directory.css";
 
 const cards = [
   ["all", "All clients", Building2],
-  ["enabled", "Enabled", ShieldCheck],
+  ["enabled", "Active", ShieldCheck],
   ["incomplete", "Setup incomplete", Clock3],
+  ["inactive", "Inactive", PauseCircle],
   ["suspended", "Suspended", PauseCircle],
 ] as const;
 type Filter = (typeof cards)[number][0] | "unregistered";
@@ -32,6 +34,8 @@ type Client = {
   email: string | null;
   database_name: string;
   state: string;
+  access_version: number;
+  disabled_type: "inactive" | "suspended";
   is_active: number | boolean | null;
   created_at: string | null;
 };
@@ -42,6 +46,14 @@ type List = {
   data: Client[];
 };
 type Detail = {
+  history: {
+    previous_status?: string;
+    id: number;
+    status: string;
+    reason: string;
+    actor: string;
+    created_at: string;
+  }[];
   data: Client;
   admin: null | {
     activation: string;
@@ -82,7 +94,7 @@ function useDirectory<T>(url: string) {
         if (res.status === 401 || res.status === 419)
           throw Error("Session expired. Reload this page to sign in again.");
         if (res.status === 403)
-          throw Error("Active Super Admin access is required.");
+          throw Error("Active Super Admin account is required.");
         if (res.status === 429)
           throw Error("Too many requests. Try again in a minute.");
         if (res.status === 404)
@@ -144,11 +156,250 @@ function Avatar({ item }: { item: Client }) {
     </span>
   );
 }
+type Access = "active" | "inactive" | "suspended";
+const labels = {
+  active: "Activate",
+  inactive: "Deactivate",
+  suspended: "Suspend",
+};
+function access(item: Client): Access {
+  return Number(item.is_active) === 1 ? "active" : item.disabled_type;
+}
+function Actions({
+  item,
+  close,
+  view,
+  done,
+}: {
+  item: Client;
+  close: () => void;
+  view: () => void;
+  done: () => void;
+}) {
+  const dialog = useRef<HTMLDialogElement>(null);
+  useEffect(() => {
+    const d = dialog.current!;
+    d.showModal();
+    return () => d.close();
+  }, []);
+  return (
+    <dialog
+      className="gf-quick"
+      ref={dialog}
+      aria-label="Client actions"
+      onCancel={close}
+      onClick={(e) => {
+        if (e.target === e.currentTarget) close();
+      }}
+    >
+      <div>
+        <div className="dir-line">
+          <strong>{item.name}</strong>
+          <button aria-label="Close actions" onClick={close}>
+            <X />
+          </button>
+        </div>
+        <small>{item.database_name}</small>
+        <div className="gf-current">
+          Current access <Status item={item} />
+        </div>
+        <AccessPanel item={item} done={done} />
+        <button className="dir-outline" onClick={view}>
+          View details &amp; history <ChevronRight />
+        </button>
+      </div>
+    </dialog>
+  );
+}
+function AccessPanel({ item, done }: { item: Client; done: () => void }) {
+  const [target, choose] = useState<Access>();
+  const [category, setCategory] = useState("");
+  const [reason, write] = useState("");
+  const [busy, wait] = useState(false);
+  const [error, fail] = useState("");
+  if (item.state !== "ready") return <p>Finish setup to manage access.</p>;
+  if (item.access_version == null)
+    return <p>Install the access API update first.</p>;
+  async function save() {
+    if (
+      !target ||
+      !category ||
+      (category === "Other" && !reason.trim()) ||
+      busy
+    )
+      return;
+    wait(true);
+    fail("");
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 15000);
+    try {
+      const csrf = await fetch("/sanctum/csrf-cookie", {
+        credentials: "same-origin",
+        signal: controller.signal,
+      });
+      const token = document.cookie
+        .split(/;\s*/)
+        .find((v) => v.startsWith("XSRF-TOKEN="));
+      if (!csrf.ok || !token) {
+        fail("Reload and sign in again.");
+        return;
+      }
+      const result = await fetch(
+        "/api/clients/" +
+          item.id +
+          (target === "active"
+            ? "/activate"
+            : target === "inactive"
+              ? "/deactivate"
+              : "/status"),
+        {
+          method: "PATCH",
+          credentials: "same-origin",
+          signal: controller.signal,
+          headers: {
+            "Content-Type": "application/json",
+            Accept: "application/json",
+            "X-XSRF-TOKEN": decodeURIComponent(token.slice(11)),
+          },
+          body: JSON.stringify({
+            status: target,
+            reason: category + (reason.trim() ? " — " + reason.trim() : ""),
+            version: item.access_version,
+          }),
+        },
+      );
+      if (!result.ok) {
+        fail(
+          result.status === 409
+            ? "Client changed. Refresh details before retrying."
+            : result.status === 403
+              ? "Super Admin account required."
+              : [401, 419].includes(result.status)
+                ? "Session expired. Sign in again."
+                : result.status === 429
+                  ? "Try again in a minute."
+                  : "Update failed. Refresh details and check your permissions.",
+        );
+        return;
+      }
+      if ((await result.json()).status !== target) throw Error();
+      done();
+    } catch {
+      fail("Update not confirmed. Refresh details before retrying.");
+    } finally {
+      clearTimeout(timer);
+      wait(false);
+    }
+  }
+  return (
+    <section className="gf-access">
+      <h3>Client access</h3>
+      {!target ? (
+        <div>
+          {(Object.keys(labels) as Access[])
+            .filter((k) => k !== access(item))
+            .map((k) => (
+              <button key={k} className={k} onClick={() => choose(k)}>
+                {labels[k]}
+              </button>
+            ))}
+        </div>
+      ) : (
+        <form
+          onSubmit={(e) => {
+            e.preventDefault();
+            void save();
+          }}
+        >
+          <strong>
+            {labels[target]} {item.name}?
+          </strong>
+          <p>
+            {target === "active"
+              ? "Eligible users can sign in again."
+              : "Client admin access will be blocked. Stored data will be kept."}
+          </p>
+          <label>
+            Reason (required)
+            <select
+              autoFocus
+              required
+              disabled={busy}
+              value={category}
+              onChange={(e) => setCategory(e.target.value)}
+            >
+              <option value="">Choose a reason</option>
+              {(target === "active"
+                ? [
+                    "Payment received",
+                    "Subscription renewed",
+                    "Client request",
+                    "Review complete",
+                    "Other",
+                  ]
+                : [
+                    "Payment pending",
+                    "Subscription expired",
+                    "Client request",
+                    "Security issue",
+                    "Other",
+                  ]
+              ).map((v) => (
+                <option key={v}>{v}</option>
+              ))}
+            </select>
+          </label>
+          <label>
+            Remarks {category === "Other" ? "(required)" : "(optional)"}
+            <textarea
+              required={category === "Other"}
+              maxLength={200}
+              disabled={busy}
+              value={reason}
+              onChange={(e) => write(e.target.value)}
+            />
+          </label>
+          {error && <p role="alert">{error}</p>}
+          <div>
+            <button
+              type="button"
+              disabled={busy}
+              onClick={() => {
+                choose(undefined);
+                setCategory("");
+                write("");
+                fail("");
+              }}
+            >
+              Cancel
+            </button>
+            <button
+              className={target}
+              disabled={
+                busy || !category || (category === "Other" && !reason.trim())
+              }
+            >
+              {busy ? "Saving…" : "Confirm " + labels[target]}
+            </button>
+          </div>
+        </form>
+      )}
+    </section>
+  );
+}
 function Status({ item }: { item: Client }) {
   if (item.id === null) return <span className="dir-badge tone2">Unknown</span>;
   return (
-    <span className={"dir-badge " + (item.is_active ? "ok" : "stop")}>
-      {item.is_active ? "Enabled" : "Suspended"}
+    <span
+      className={"dir-badge " + (access(item) === "active" ? "ok" : "stop")}
+    >
+      {item.state !== "ready"
+        ? "Pending"
+        : access(item) === "active"
+          ? "Active"
+          : access(item) === "inactive"
+            ? "Inactive"
+            : "Suspended"}
     </span>
   );
 }
@@ -210,7 +461,15 @@ function DatabaseInfo({ item, close }: { item: Client; close: () => void }) {
     </dialog>
   );
 }
-function Details({ id, close }: { id: number; close: () => void }) {
+function Details({
+  id,
+  close,
+  changed,
+}: {
+  changed: () => void;
+  id: number;
+  close: () => void;
+}) {
   const dialog = useRef<HTMLDialogElement>(null);
   const { value, error, retry } = useDirectory<Detail>("/api/clients/" + id);
   useEffect(() => {
@@ -244,6 +503,13 @@ function Details({ id, close }: { id: number; close: () => void }) {
               <h2>{item.name}</h2>
               <Status item={item} />
             </div>
+            <AccessPanel
+              item={item}
+              done={() => {
+                retry();
+                changed();
+              }}
+            />
             <h3>
               <Database />
               Workspace
@@ -273,7 +539,7 @@ function Details({ id, close }: { id: number; close: () => void }) {
                 <>
                   <dt>Activation</dt>
                   <dd>{admin.activation}</dd>
-                  <dt>Admin access</dt>
+                  <dt>Admin account</dt>
                   <dd>{admin.enabled ? "Enabled" : "Disabled"}</dd>
                   <dt>Last login</dt>
                   <dd>
@@ -291,6 +557,25 @@ function Details({ id, close }: { id: number; close: () => void }) {
                   : "Complete database setup to see activation details."}
               </p>
             )}
+            <h3>Recent access changes</h3>
+            {value.history?.length ? (
+              value.history.map((h) => (
+                <p key={h.id}>
+                  <b>
+                    {h.previous_status && h.previous_status + " → "}
+                    {h.status} · {h.actor}
+                  </b>
+                  <br />
+                  {h.reason}
+                  <br />
+                  <small>
+                    {h.created_at} {value.timezone}
+                  </small>
+                </p>
+              ))
+            ) : (
+              <p>No changes recorded.</p>
+            )}
             <button className="dir-outline" onClick={retry}>
               <RefreshCw />
               Refresh details
@@ -304,6 +589,7 @@ function Details({ id, close }: { id: number; close: () => void }) {
   );
 }
 export default function Directory() {
+  const [quick, setQuick] = useState<Client>();
   const [filter, setFilter] = useState<Filter>("all"),
     [text, write] = useState(""),
     [q, search] = useState(""),
@@ -514,7 +800,21 @@ export default function Directory() {
                     </td>
                     <td>{date(item.created_at)}</td>
                     <td>
-                      <ChevronRight />
+                      {item.id !== null && item.state === "ready" ? (
+                        <button
+                          title="Client actions"
+                          aria-label={"Actions for " + item.name}
+                          className="gf-more"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            setQuick(item);
+                          }}
+                        >
+                          <EllipsisVertical />
+                        </button>
+                      ) : (
+                        <ChevronRight />
+                      )}
                     </td>
                   </tr>
                 ))}
@@ -557,11 +857,29 @@ export default function Directory() {
           </>
         )}
       </section>
+      {quick && (
+        <Actions
+          item={quick}
+          close={() => setQuick(undefined)}
+          view={() => {
+            setQuick(undefined);
+            open(quick);
+          }}
+          done={() => {
+            setQuick(undefined);
+            retry();
+          }}
+        />
+      )}
       {selected !== undefined &&
         (selected.id === null ? (
           <DatabaseInfo item={selected} close={() => open(undefined)} />
         ) : (
-          <Details id={selected.id} close={() => open(undefined)} />
+          <Details
+            changed={retry}
+            id={selected.id}
+            close={() => open(undefined)}
+          />
         ))}
     </div>
   );
