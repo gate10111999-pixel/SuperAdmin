@@ -1,0 +1,493 @@
+import { useState, useRef, useEffect } from "react";
+import {
+  Building2,
+  ShieldCheck,
+  Clock3,
+  PauseCircle,
+  Plus,
+  Search,
+  RefreshCw,
+  ArrowUpDown,
+  ChevronRight,
+  ChevronLeft,
+  X,
+  Database,
+  LoaderCircle,
+  Mail,
+  CheckCircle2,
+  ArrowRight,
+} from "lucide-react";
+import "./directory.css";
+
+const cards = [
+  ["all", "All clients", Building2],
+  ["enabled", "Enabled", ShieldCheck],
+  ["incomplete", "Setup incomplete", Clock3],
+  ["suspended", "Suspended", PauseCircle],
+] as const;
+type Filter = (typeof cards)[number][0];
+type Client = {
+  id: number;
+  name: string;
+  email: string;
+  database_name: string;
+  state: string;
+  is_active: number | boolean;
+  created_at: string | null;
+};
+type List = {
+  counts: Record<Filter, number>;
+  total: number;
+  page: number;
+  data: Client[];
+};
+type Detail = {
+  data: Client;
+  admin: null | {
+    activation: string;
+    enabled: boolean;
+    last_login_at: string | null;
+  };
+  timezone: string;
+};
+const code = (id: number) => "GF-" + String(id).padStart(4, "0");
+function date(value: string | null) {
+  if (!value) return "—";
+  return new Date(value.slice(0, 10) + "T00:00:00").toLocaleDateString(
+    "en-GB",
+    { day: "numeric", month: "short", year: "numeric" },
+  );
+}
+function useDirectory<T>(url: string) {
+  const [version, refresh] = useState(0);
+  const [result, set] = useState<{
+    url: string;
+    version: number;
+    value?: T;
+    error?: string;
+  }>();
+  useEffect(() => {
+    const controller = new AbortController();
+    let live = true;
+    const timer = setTimeout(() => controller.abort(), 12000);
+    async function load() {
+      try {
+        const res = await fetch(url, {
+          credentials: "same-origin",
+          cache: "no-store",
+          headers: { Accept: "application/json" },
+          signal: controller.signal,
+        });
+        if (res.status === 401 || res.status === 419)
+          throw Error("Session expired. Reload this page to sign in again.");
+        if (res.status === 403)
+          throw Error("Active Super Admin access is required.");
+        if (res.status === 429)
+          throw Error("Too many requests. Try again in a minute.");
+        if (res.status === 404)
+          throw Error(
+            "Client or directory route unavailable. Check the Laravel installation.",
+          );
+        if (
+          !res.ok ||
+          !res.headers.get("content-type")?.includes("application/json")
+        )
+          throw Error("Check the Laravel server and directory routes.");
+        const value = await res.json();
+        if (
+          !value?.data ||
+          (url.includes("?") && (!Array.isArray(value.data) || !value.counts))
+        )
+          throw Error("Unexpected directory response.");
+        if (live) set({ url, version, value });
+      } catch (e) {
+        if (live)
+          set({
+            url,
+            version,
+            error: controller.signal.aborted
+              ? "Request timed out. Please retry."
+              : e instanceof Error
+                ? e.message
+                : "Unable to load clients.",
+          });
+      } finally {
+        clearTimeout(timer);
+      }
+    }
+    load();
+    return () => {
+      live = false;
+      controller.abort();
+      clearTimeout(timer);
+    };
+  }, [url, version]);
+  const current =
+    result?.url === url && result.version === version ? result : undefined;
+  return {
+    value: current?.value,
+    error: current?.error,
+    retry: () => refresh((n) => n + 1),
+  };
+}
+function Avatar({ item }: { item: Client }) {
+  return (
+    <span aria-hidden className={"dir-avatar tone" + (item.id % 5)}>
+      {item.name
+        .trim()
+        .split(/\s+/)
+        .slice(0, 2)
+        .map((word) => Array.from(word)[0])
+        .join("")
+        .toUpperCase() || "•"}
+    </span>
+  );
+}
+function Status({ item }: { item: Client }) {
+  return (
+    <span className={"dir-badge " + (item.is_active ? "ok" : "stop")}>
+      {item.is_active ? "Enabled" : "Suspended"}
+    </span>
+  );
+}
+function Feedback({ error, retry }: { error?: string; retry: () => void }) {
+  return (
+    <div className="dir-feedback" role="status">
+      {error ? (
+        <>
+          {error}
+          <button onClick={retry}>Try again</button>
+        </>
+      ) : (
+        <>
+          <LoaderCircle className="spin" />
+          Loading…
+        </>
+      )}
+    </div>
+  );
+}
+function Details({ id, close }: { id: number; close: () => void }) {
+  const dialog = useRef<HTMLDialogElement>(null);
+  const { value, error, retry } = useDirectory<Detail>("/api/clients/" + id);
+  useEffect(() => {
+    const d = dialog.current!;
+    d.showModal();
+    return () => d.close();
+  }, []);
+  const item = value?.data,
+    admin = value?.admin;
+  return (
+    <dialog
+      className="dir-sheet"
+      ref={dialog}
+      onCancel={close}
+      onClick={(e) => {
+        if (e.target === e.currentTarget) close();
+      }}
+      aria-label="Client details"
+    >
+      <div className="dir-content">
+        <div className="dir-line">
+          <strong>Client details</strong>
+          <button aria-label="Close details" onClick={close}>
+            <X />
+          </button>
+        </div>
+        {item ? (
+          <>
+            <div className="dir-profile">
+              <Avatar item={item} />
+              <h2>{item.name}</h2>
+              <Status item={item} />
+            </div>
+            <h3>
+              <Database />
+              Workspace
+            </h3>
+            <dl>
+              <dt>Client ID</dt>
+              <dd>{code(item.id)}</dd>
+              <dt>Database</dt>
+              <dd>{item.database_name}</dd>
+              <dt>Setup</dt>
+              <dd>
+                {item.state === "ready"
+                  ? "Ready"
+                  : "Incomplete (" + item.state + ")"}
+              </dd>
+              <dt>Created</dt>
+              <dd>{date(item.created_at)}</dd>
+            </dl>
+            <h3>
+              <Mail />
+              Client admin
+            </h3>
+            <dl>
+              <dt>Email</dt>
+              <dd>{item.email}</dd>
+              {admin && (
+                <>
+                  <dt>Activation</dt>
+                  <dd>{admin.activation}</dd>
+                  <dt>Admin access</dt>
+                  <dd>{admin.enabled ? "Enabled" : "Disabled"}</dd>
+                  <dt>Last login</dt>
+                  <dd>
+                    {admin.last_login_at
+                      ? admin.last_login_at + " " + value.timezone
+                      : "No login recorded"}
+                  </dd>
+                </>
+              )}
+            </dl>
+            {!admin && (
+              <p role="status">
+                {item.state === "ready"
+                  ? "Admin details unavailable. Refresh to check again."
+                  : "Complete database setup to see activation details."}
+              </p>
+            )}
+            <button className="dir-outline" onClick={retry}>
+              <RefreshCw />
+              Refresh details
+            </button>
+          </>
+        ) : (
+          <Feedback error={error} retry={retry} />
+        )}
+      </div>
+    </dialog>
+  );
+}
+export default function Directory() {
+  const [filter, setFilter] = useState<Filter>("all"),
+    [text, write] = useState(""),
+    [q, search] = useState(""),
+    [page, go] = useState(1),
+    [size, limit] = useState(10),
+    [sort, order] = useState("newest"),
+    [selected, open] = useState<number>();
+  useEffect(() => {
+    const timer = setTimeout(() => {
+      if (q !== text.trim()) {
+        search(text.trim());
+        go(1);
+      }
+    }, 300);
+    return () => clearTimeout(timer);
+  }, [text, q]);
+  const params = new URLSearchParams({
+    filter,
+    q,
+    page: String(page),
+    size: String(size),
+    sort,
+  });
+  const {
+    value: list,
+    error,
+    retry,
+  } = useDirectory<List>("/api/clients?" + params);
+  const current = list?.page ?? page;
+  const offset = (current - 1) * size;
+  const reset = () => {
+    setFilter("all");
+    write("");
+    search("");
+    go(1);
+  };
+  return (
+    <div className="dir">
+      <div className="dir-heading">
+        <div>
+          <h2>Client directory</h2>
+          <p>Manage client workspaces, setup and access.</p>
+        </div>
+        <a href="#create-client">
+          <Plus />
+          Create new client
+        </a>
+      </div>
+      <div className="dir-cards">
+        {cards.map(([key, title, Icon]) => (
+          <button
+            key={key}
+            aria-pressed={filter === key}
+            onClick={() => {
+              setFilter(key);
+              go(1);
+            }}
+          >
+            <span>
+              <Icon />
+            </span>
+            <div>
+              {title}
+              <b>{list ? list.counts[key].toLocaleString() : "—"}</b>
+            </div>
+          </button>
+        ))}
+      </div>
+      <section className="dir-panel" aria-label="Clients">
+        <div className="dir-toolbar">
+          <label>
+            <Search />
+            <input
+              aria-label="Search clients"
+              placeholder="Search name, email, ID or database"
+              maxLength={120}
+              value={text}
+              onChange={(e) => write(e.target.value)}
+            />
+            {text && (
+              <button aria-label="Clear search" onClick={() => write("")}>
+                <X />
+              </button>
+            )}
+          </label>
+          <label>
+            <ArrowUpDown />
+            <select
+              aria-label="Sort clients"
+              value={sort}
+              onChange={(e) => {
+                order(e.target.value);
+                go(1);
+              }}
+            >
+              <option value="newest">Newest first</option>
+              <option value="oldest">Oldest first</option>
+              <option value="name">Name A–Z</option>
+            </select>
+          </label>
+          <button
+            className="dir-outline"
+            title="Refresh clients"
+            aria-label="Refresh clients"
+            onClick={retry}
+          >
+            <RefreshCw />
+          </button>
+        </div>
+        {!list ? (
+          <Feedback error={error} retry={retry} />
+        ) : !list.total ? (
+          <div className="dir-feedback">
+            <Building2 />
+            {list.counts.all ? (
+              <>
+                <b>No matching clients</b>
+                <button onClick={reset}>Clear filters</button>
+              </>
+            ) : (
+              <>
+                <b>No clients yet</b>
+                <a href="#create-client">
+                  Create your first client <ArrowRight />
+                </a>
+              </>
+            )}
+          </div>
+        ) : (
+          <>
+            <table>
+              <thead>
+                <tr>
+                  {["Client", "Database", "Setup", "Access", "Created", ""].map(
+                    (t) => (
+                      <th key={t}>{t}</th>
+                    ),
+                  )}
+                </tr>
+              </thead>
+              <tbody>
+                {list.data.map((item) => (
+                  <tr key={item.id} onClick={() => open(item.id)}>
+                    <td>
+                      <button
+                        className="dir-person"
+                        aria-label={"View " + item.name}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          open(item.id);
+                        }}
+                      >
+                        <Avatar item={item} />
+                        <span>
+                          <strong>{item.name}</strong>
+                          <small>{item.email}</small>
+                        </span>
+                      </button>
+                    </td>
+                    <td>
+                      <span className="dir-db">{item.database_name}</span>
+                      <small>{code(item.id)}</small>
+                    </td>
+                    <td>
+                      {item.state === "ready" ? (
+                        <span className="dir-ready">
+                          <CheckCircle2 />
+                          Ready
+                        </span>
+                      ) : (
+                        <span className="dir-wait">
+                          <Clock3 />
+                          Incomplete
+                        </span>
+                      )}
+                    </td>
+                    <td>
+                      <Status item={item} />
+                    </td>
+                    <td>{date(item.created_at)}</td>
+                    <td>
+                      <ChevronRight />
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+            <div className="dir-foot">
+              <span role="status">
+                {offset + 1}–{offset + list.data.length} of {list.total} clients
+              </span>
+              <select
+                aria-label="Rows per page"
+                value={size}
+                onChange={(e) => {
+                  limit(Number(e.target.value));
+                  go(1);
+                }}
+              >
+                {[10, 25, 50].map((n) => (
+                  <option key={n} value={n}>
+                    {n} / page
+                  </option>
+                ))}
+              </select>
+              <button
+                aria-label="Previous page"
+                disabled={current === 1}
+                onClick={() => go(current - 1)}
+              >
+                <ChevronLeft />
+              </button>
+              {current}
+              <button
+                aria-label="Next page"
+                disabled={offset + size >= list.total}
+                onClick={() => go(current + 1)}
+              >
+                <ChevronRight />
+              </button>
+            </div>
+          </>
+        )}
+      </section>
+      {selected !== undefined && (
+        <Details id={selected} close={() => open(undefined)} />
+      )}
+    </div>
+  );
+}
