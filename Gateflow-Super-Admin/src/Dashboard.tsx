@@ -1,5 +1,5 @@
-import Directory from "./Directory";
-import CreateClient from "./CreateClient";
+import Directory from "./Activity/ManageClient/Directory";
+import CreateClient from "./Activity/CreateClient/CreateClient";
 import { useEffect, useRef, useState } from "react";
 import {
   Building2,

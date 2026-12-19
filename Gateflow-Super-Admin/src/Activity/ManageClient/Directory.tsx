@@ -25,14 +25,14 @@ const cards = [
   ["incomplete", "Setup incomplete", Clock3],
   ["suspended", "Suspended", PauseCircle],
 ] as const;
-type Filter = (typeof cards)[number][0];
+type Filter = (typeof cards)[number][0] | "unregistered";
 type Client = {
-  id: number;
+  id: number | null;
   name: string;
-  email: string;
+  email: string | null;
   database_name: string;
   state: string;
-  is_active: number | boolean;
+  is_active: number | boolean | null;
   created_at: string | null;
 };
 type List = {
@@ -50,7 +50,8 @@ type Detail = {
   };
   timezone: string;
 };
-const code = (id: number) => "GF-" + String(id).padStart(4, "0");
+const code = (id: number | null) =>
+  id === null ? "Unregistered" : "GF-" + String(id).padStart(4, "0");
 function date(value: string | null) {
   if (!value) return "—";
   return new Date(value.slice(0, 10) + "T00:00:00").toLocaleDateString(
@@ -132,7 +133,7 @@ function useDirectory<T>(url: string) {
 }
 function Avatar({ item }: { item: Client }) {
   return (
-    <span aria-hidden className={"dir-avatar tone" + (item.id % 5)}>
+    <span aria-hidden className={"dir-avatar tone" + ((item.id ?? 0) % 5)}>
       {item.name
         .trim()
         .split(/\s+/)
@@ -144,6 +145,7 @@ function Avatar({ item }: { item: Client }) {
   );
 }
 function Status({ item }: { item: Client }) {
+  if (item.id === null) return <span className="dir-badge tone2">Unknown</span>;
   return (
     <span className={"dir-badge " + (item.is_active ? "ok" : "stop")}>
       {item.is_active ? "Enabled" : "Suspended"}
@@ -165,6 +167,47 @@ function Feedback({ error, retry }: { error?: string; retry: () => void }) {
         </>
       )}
     </div>
+  );
+}
+function DatabaseInfo({ item, close }: { item: Client; close: () => void }) {
+  const dialog = useRef<HTMLDialogElement>(null);
+  useEffect(() => {
+    const el = dialog.current!;
+    el.showModal();
+    return () => el.close();
+  }, []);
+  return (
+    <dialog
+      ref={dialog}
+      className="dir-sheet"
+      aria-label="Database details"
+      onCancel={close}
+      onClick={(e) => {
+        if (e.target === e.currentTarget) close();
+      }}
+    >
+      <div className="dir-content">
+        <div className="dir-line">
+          <strong>Database details</strong>
+          <button aria-label="Close details" onClick={close}>
+            <X />
+          </button>
+        </div>
+        <div className="dir-profile">
+          <Database />
+          <h2>{item.database_name}</h2>
+        </div>
+        <h3>Database only</h3>
+        <p>
+          This database is visible to Gateflow, but has no matching client
+          record. Admin contact, activation and access are unknown.
+        </p>
+        <p>
+          Verify ownership before linking this database. No client account has
+          been created by this scan.
+        </p>
+      </div>
+    </dialog>
   );
 }
 function Details({ id, close }: { id: number; close: () => void }) {
@@ -267,7 +310,7 @@ export default function Directory() {
     [page, go] = useState(1),
     [size, limit] = useState(10),
     [sort, order] = useState("newest"),
-    [selected, open] = useState<number>();
+    [selected, open] = useState<Client>();
   useEffect(() => {
     const timer = setTimeout(() => {
       if (q !== text.trim()) {
@@ -330,6 +373,32 @@ export default function Directory() {
         ))}
       </div>
       <section className="dir-panel" aria-label="Clients">
+        <div
+          style={{
+            display: "flex",
+            padding: "14px 22px 0",
+            gap: 10,
+            alignItems: "center",
+            flexWrap: "wrap",
+          }}
+        >
+          <button
+            className="dir-outline"
+            aria-pressed={filter === "unregistered"}
+            style={{
+              background: filter === "unregistered" ? "#daf7eb" : "white",
+            }}
+            onClick={() => {
+              setFilter(filter === "unregistered" ? "all" : "unregistered");
+              go(1);
+            }}
+          >
+            <Database />
+            Database only · {list?.counts.unregistered ?? "—"}
+            {filter === "unregistered" && <X />}
+          </button>
+          <small>Visible databases without a client record</small>
+        </div>
         <div className="dir-toolbar">
           <label>
             <Search />
@@ -403,20 +472,23 @@ export default function Directory() {
               </thead>
               <tbody>
                 {list.data.map((item) => (
-                  <tr key={item.id} onClick={() => open(item.id)}>
+                  <tr
+                    key={item.id ?? "db:" + item.database_name}
+                    onClick={() => open(item)}
+                  >
                     <td>
                       <button
                         className="dir-person"
                         aria-label={"View " + item.name}
                         onClick={(e) => {
                           e.stopPropagation();
-                          open(item.id);
+                          open(item);
                         }}
                       >
                         <Avatar item={item} />
                         <span>
                           <strong>{item.name}</strong>
-                          <small>{item.email}</small>
+                          <small>{item.email ?? "No admin linked"}</small>
                         </span>
                       </button>
                     </td>
@@ -433,7 +505,7 @@ export default function Directory() {
                       ) : (
                         <span className="dir-wait">
                           <Clock3 />
-                          Incomplete
+                          {item.id === null ? "Database only" : "Incomplete"}
                         </span>
                       )}
                     </td>
@@ -485,9 +557,12 @@ export default function Directory() {
           </>
         )}
       </section>
-      {selected !== undefined && (
-        <Details id={selected} close={() => open(undefined)} />
-      )}
+      {selected !== undefined &&
+        (selected.id === null ? (
+          <DatabaseInfo item={selected} close={() => open(undefined)} />
+        ) : (
+          <Details id={selected.id} close={() => open(undefined)} />
+        ))}
     </div>
   );
 }
