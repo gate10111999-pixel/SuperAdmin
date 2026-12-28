@@ -1,0 +1,16 @@
+
+node_modules/
+dist/
+.DS_Store
+.mgg-backups/
+vendor/
+.env
+.env.*
+!.env.example
+*.pem
+*.p8
+*.key
+*.log
+*firebase-adminsdk*.json
+.idea/
+.vscode/
